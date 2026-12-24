@@ -2742,5 +2742,196 @@ handsBtn.onclick = hands;
 
 showTab('decks'); listDecks(); renderCard();
 </script>
+<style>
+.off,.box[hidden]{display:none!important}
+#make{position:fixed;left:0;right:0;bottom:0;margin:0 auto!important;max-width:42rem;max-height:88vh;overflow:auto;z-index:41;background:#fff;border-radius:24px 24px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px))}
+#make[hidden]{display:none}
+#sheet-bg{position:fixed;inset:0;background:#0f172a80;z-index:40}
+#make.closed+#sheet-bg,#make[hidden]+#sheet-bg{display:none}
+#new-deck{position:fixed;left:16px;right:16px;bottom:calc(12px + env(safe-area-inset-bottom,0px));width:auto;max-width:40rem;margin:0 auto;z-index:30}
+#home-view[data-tab=decks]{padding-bottom:96px}
+#home-view:has(>#tr:not([hidden]),>#review:not([hidden]))>:not(#msg,#tr,#review,#make,#sheet-bg){display:none!important}
+.seg [aria-pressed=true]{border:2px solid #0f766e;color:#0f766e;font-weight:700}
+#text{min-height:180px}
+</style>
+<script>
+// ----- Tạo bộ thẻ: bảng trượt, dán/gõ chữ, thêm vào bộ đã có -----
+let step = 'pick', mode = 'ai', target = '';
+newBtn.id = 'new-deck'; newBtn.textContent = '+ Tạo bộ thẻ';
+const bg = el('<div id="sheet-bg"></div>'); make.after(bg);
+const top_ = el('<div class="flex items-center gap-3"><button type="button" class="px-2 py-1 text-xl" aria-label="Quay lại">←</button><b class="flex-1"></b><button type="button" class="px-2 py-1 text-xl" aria-label="Đóng">✕</button></div>');
+const [backBtn, titleEl, closeBtn] = top_.children;
+const sheetLangs = el('<div class="seg grid grid-cols-3 gap-2"></div>');
+[...$('langs').children].forEach((b) => {
+  const c = b.cloneNode(true);
+  c.onclick = () => { if ($('go').disabled) return; b.click(); target = ''; show(); };
+  sheetLangs.append(c);
+});
+const pick = el('<div class="space-y-2"><div class="grid grid-cols-2 gap-2"><button type="button" class="box text-center" data-s="cam">📷<br>Chụp ảnh</button><button type="button" class="box text-center" data-s="files">🖼<br>Ảnh, PDF</button><button type="button" class="box text-center" data-s="audio">🎙<br>Ghi âm</button><button type="button" class="box text-center" data-s="yt">▶<br>YouTube</button></div><button type="button" class="box text-left" data-s="text"><b>⌨ Dán hoặc gõ chữ</b><br><span class="text-sm text-slate-500">Tin nhắn, email, từ vừa nghe được</span></button></div>');
+const modes = el('<div class="seg grid grid-cols-2 gap-2"><button type="button" class="box text-center" data-m="ai">AI tách từ</button><button type="button" class="box text-center" data-m="hand">Tự nhập thẻ</button></div>');
+const tools = el('<div class="flex justify-between text-sm text-slate-500"><button type="button" class="text-teal-700 py-1">📋 Dán</button><span class="py-1"></span><button type="button" class="text-teal-700 py-1">✕ Xóa hết</button></div>');
+const keyNote = el('<button type="button" class="box text-sm !text-amber-700">Chưa có Gemini API key. Bấm để mở Cài đặt.</button>');
+const hand = el('<div class="space-y-2"><div class="space-y-2"></div><button type="button" class="box text-center">+ Thêm thẻ</button><button type="button" class="box text-center">AI điền giúp ô còn trống</button><label class="block text-sm">Lưu vào<select class="box"></select></label><input class="box" placeholder="Tên bộ mới (không bắt buộc)" aria-label="Tên bộ mới"><button type="button" class="box !bg-teal-600 !text-white font-bold">Lưu thẻ</button></div>');
+const [rowsBox, addRow, aiFill, sel1Wrap, nameIn, saveHand] = hand.children;
+const sel1 = sel1Wrap.querySelector('select');
+const sel2Wrap = el('<label class="block text-sm">Lưu vào<select class="box"></select></label>');
+const sel2 = sel2Wrap.querySelector('select');
+$('rows').before(sel2Wrap);
+const fileGrid = $('files').closest('.grid'), auWrap = $('au-gem'), auGrid = $('au-file').closest('.grid');
+const textEl = $('text');
+make.prepend(top_, $('msg'), sheetLangs, pick);
+textEl.before(modes); textEl.after(tools);
+$('go').before(keyNote); make.append(hand);
+
+const mine = () => saved.filter((d) => langOf(d) === makeLang);
+function fillTargets() {
+  for (const [sel, name] of [[sel1, nameIn], [sel2, $('name')]]) {
+    sel.replaceChildren(new Option('➕ Bộ mới', ''), ...mine().map((d) => new Option(`${d.n} (${d.c.length} thẻ)`, d.id)));
+    sel.value = mine().some((d) => d.id === target) ? target : '';
+    sel.onchange = () => { target = sel.value; name.hidden = !!target; };
+    name.hidden = !!sel.value;
+  }
+}
+const TITLES = { pick: 'Tạo bộ thẻ từ', photo: 'Từ ảnh hoặc PDF', audio: 'Từ ghi âm', yt: 'Từ YouTube', text: 'Dán hoặc gõ chữ' };
+function show() {
+  const on = (e, v) => e.classList.toggle('off', !v);
+  const isHand = step === 'text' && mode === 'hand';
+  titleEl.textContent = TITLES[step] + (target ? ' (thêm vào bộ đã chọn)' : '');
+  on(backBtn, step !== 'pick'); on(sheetLangs, step === 'pick'); on(pick, step === 'pick');
+  on(modes, step === 'text'); on(textEl, step === 'text' && !isHand); on(tools, step === 'text' && !isHand);
+  on(fileGrid, step === 'photo'); on($('picked'), step === 'photo');
+  on(auWrap, step === 'audio' || step === 'yt');
+  on($('yt-url'), step === 'yt'); on($('yt-range'), step === 'yt'); on(auGrid, step === 'audio'); on($('au-box'), step === 'audio');
+  on(hand, isHand); on($('go'), step !== 'pick' && !isHand);
+  on(keyNote, step !== 'pick' && !isHand && !inClaude && !$('key').value.trim());
+  [...modes.children].forEach((b) => b.setAttribute('aria-pressed', b.dataset.m === mode));
+  [...sheetLangs.children].forEach((b) => b.setAttribute('aria-pressed', b.dataset.l === makeLang));
+  textEl.placeholder = `Dán hoặc gõ ${LANGS[makeLang].name} ở đây`;
+  tools.children[1].textContent = `${textEl.value.trim().length} ký tự`;
+  if (isHand) { fillTargets(); if (!rowsBox.children.length) newRow(); }
+}
+function openSheet() { make.classList.remove('closed'); show(); }
+function closeSheet() { make.classList.add('closed'); tabs.before($('msg')); step = 'pick'; target = ''; }
+newBtn.onclick = () => { step = 'pick'; target = ''; make.prepend(top_, $('msg')); say(''); openSheet(); };
+closeBtn.onclick = bg.onclick = closeSheet;
+backBtn.onclick = () => { step = 'pick'; say(''); show(); };
+[...pick.querySelectorAll('[data-s]')].forEach((b) => {
+  const k = b.dataset.s;
+  if (inClaude && (k === 'audio' || k === 'yt')) b.hidden = true;
+  b.onclick = () => {
+    step = k === 'cam' || k === 'files' ? 'photo' : k;
+    say(''); show();
+    if (step === 'photo') $(k).click();
+  };
+});
+[...modes.children].forEach((b) => (b.onclick = () => { mode = b.dataset.m; say(''); show(); }));
+keyNote.onclick = () => { closeSheet(); showTab('set'); };
+$('yt-url').addEventListener('input', show);
+
+// Bản nháp và công cụ ô chữ
+try { textEl.value = localStorage.getItem('draft') || ''; } catch (e) {}
+const draft = () => {
+  try { localStorage.setItem('draft', textEl.value); } catch (e) {}
+  tools.children[1].textContent = `${textEl.value.trim().length} ký tự`;
+  textEl.style.height = 'auto'; textEl.style.height = Math.min(textEl.scrollHeight + 2, 400) + 'px';
+};
+textEl.addEventListener('input', draft);
+tools.children[0].onclick = async () => {
+  try { textEl.value += await navigator.clipboard.readText(); draft(); }
+  catch (e) { say('Trình duyệt không cho dán tự động. Hãy giữ ngón tay vào ô và chọn Dán.'); }
+};
+tools.children[2].onclick = () => { textEl.value = ''; draft(); };
+
+// Mỗi nguồn chỉ dùng dữ liệu của chính nó
+sources = ((base) => async () => {
+  if (step === 'text') return chunks(textEl.value.trim()).map((t) => ({ t }));
+  const keep = textEl.value; textEl.value = '';
+  const p = base(); textEl.value = keep;
+  return p;
+})(sources);
+$('go').onclick = () => {
+  if (!inClaude && !$('key').value.trim()) return say('Cần Gemini API key. Mở Cài đặt để dán key.');
+  fillTargets();
+  if (step === 'yt') return ytId($('yt-url').value.trim()) ? watch() : say('Hãy dán link YouTube.');
+  if (step === 'audio') return $('au-box').hidden ? say('Hãy chọn file hoặc ghi âm trước.') : transcribe();
+  if (step === 'text' && !textEl.value.trim()) return say('Hãy dán hoặc gõ chữ trước.');
+  return extractVocab();
+};
+new MutationObserver(() => { if (!$('review').hidden) { fillTargets(); make.before($('msg')); } else if (!make.hidden && !make.classList.contains('closed')) top_.after($('msg')); }).observe($('review'), { attributes: true, attributeFilter: ['hidden'] });
+
+// Lưu vào bộ mới hoặc bộ đã có
+function addTo(d, cards) {
+  const has = new Set(d.c.map((x) => x.h));
+  const fresh = cards.filter((x) => !has.has(x.h) && has.add(x.h));
+  d.c.push(...fresh); d.u = Date.now(); store(); listDecks(); closeSheet(); openDeck(d);
+  showToast(`Đã thêm ${fresh.length} thẻ${cards.length > fresh.length ? `, bỏ ${cards.length - fresh.length} thẻ trùng` : ''}.`);
+}
+const saveNew = $('save').onclick;
+$('save').onclick = () => {
+  const d = saved.find((x) => x.id === target);
+  if (!d) {
+    const n = saved.length; saveNew();
+    if (saved.length > n) { closeSheet(); if (!textEl.value) draft(); }
+    return;
+  }
+  const out = [];
+  [...$('rows').children].forEach((row, k) => {
+    const [c, h, y, v] = row.querySelectorAll('input,textarea');
+    if (c.checked && h.value) out.push({ ...items[k], h: h.value, y: y.value, v: v.value });
+  });
+  if (!out.length) return say('Hãy chọn ít nhất một mục.');
+  if (step === 'text') { textEl.value = ''; draft(); }
+  picked = []; $('picked').textContent = '';
+  endReview(); addTo(d, out); fillExamples();
+};
+
+// Tự nhập thẻ
+function newRow() {
+  const r = el('<div class="border border-slate-200 rounded-2xl p-2 space-y-1"><input class="box" aria-label="Từ"><input class="box" aria-label="Phiên âm"><input class="box" aria-label="Nghĩa" placeholder="Nghĩa tiếng Việt"></div>');
+  r.children[0].placeholder = LANGS[makeLang].term; r.children[1].placeholder = LANGS[makeLang].read;
+  rowsBox.append(r);
+}
+const typed = () => [...rowsBox.children].map((r) => ({ r, h: r.children[0].value.trim(), y: r.children[1].value.trim(), v: r.children[2].value.trim() })).filter((x) => x.h || x.v);
+addRow.onclick = () => { newRow(); rowsBox.lastChild.firstChild.focus(); };
+aiFill.onclick = async () => {
+  const todo = typed().filter((x) => !(x.h && x.y && x.v));
+  if (!todo.length) return say('Không có ô nào cần điền.');
+  await ready;
+  if (inClaude ? !sample : !$('key').value.trim()) return say('Cần Gemini API key trong Cài đặt.');
+  aiFill.disabled = true; say('AI đang điền…');
+  const script = { tw: 'tiếng Trung phồn thể, pinyin cách đọc Đài Loan', cn: 'tiếng Trung giản thể, pinyin', en: 'tiếng Anh, phiên âm IPA giọng Mỹ' }[makeLang];
+  try {
+    const text = `Điền các trường còn trống của thẻ từ vựng (${script}). "h" là từ, "y" là cách đọc, "v" là nghĩa tiếng Việt. Giữ nguyên trường đã có. Trả về JSON là mảng [{"i":số,"h":"","y":"","v":""}].\n` + JSON.stringify(todo.map((x, i) => ({ i, h: x.h, y: x.y, v: x.v })));
+    const res = inClaude ? await sample.json(text, {}) : await askGemini({ parts: [{ text }] });
+    for (const a of Array.isArray(res) ? res : []) {
+      const x = todo[a?.i];
+      if (x) ['h', 'y', 'v'].forEach((k, j) => { if (!x.r.children[j].value.trim()) x.r.children[j].value = clean(a[k] || ''); });
+    }
+    say('Đã điền. Hãy kiểm tra lại trước khi lưu.');
+  } catch (e) { say('Lỗi: ' + (e.message || e.code)); }
+  aiFill.disabled = false;
+};
+saveHand.onclick = () => {
+  const list = typed();
+  if (!list.length || list.some((x) => !x.h || !x.v)) return say('Mỗi thẻ cần có từ và nghĩa.');
+  const cards = list.map((x) => ({ h: x.h, y: x.y, v: x.v, t: 'w' }));
+  const d = saved.find((x) => x.id === target);
+  rowsBox.replaceChildren(); say('');
+  if (d) return addTo(d, cards);
+  const nd = { id: newId(), u: Date.now(), n: unique(nameIn.value.trim() || stamp()), c: cards, l: makeLang };
+  nameIn.value = ''; saved.unshift(nd); store(); listDecks(); closeSheet(); openDeck(nd);
+};
+
+// Thêm thẻ ngay từ bộ đang học
+const addHere = el('<button type="button" class="box text-center text-sm">+ Thêm thẻ vào bộ này</button>');
+bar.append(addHere);
+addHere.onclick = () => { const id = curDeck.id; goHome(); pickLang(curLang); listDecks(); newBtn.onclick(); target = id; show(); };
+const openPrev = openDeck;
+openDeck = (d) => { openPrev(d); addHere.hidden = d === orig; };
+const homePrev = goHome;
+goHome = () => { closeSheet(); homePrev(); };
+$('btn-home').onclick = goHome;
+closeSheet();
+</script>
 </body>
 </html>
