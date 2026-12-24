@@ -2083,7 +2083,7 @@ body.review #tab-flashcard,body.review #tab-quiz,body.review #btn-edit,body.revi
     }
 
     $('go').onclick = async () => {
-      if (!$('text').value.trim() && !picked.length) return say('Hãy dán chữ, chọn file hoặc chụp ảnh trước.');
+      if (!heard && !$('text').value.trim() && !picked.length) return say('Hãy dán chữ, chọn file hoặc chụp ảnh trước.');
       await ready;
       if (inClaude && !sample) return say('Chưa gọi được AI. Hãy đăng nhập claude.ai rồi thử lại.');
       if (!inClaude) {
@@ -2415,13 +2415,16 @@ body.review #tab-flashcard,body.review #tab-quiz,body.review #btn-edit,body.revi
     }
     const endTr = () => { stopPlay(); $('tr').hidden = true; $('make').hidden = false; say(''); };
     $('tr-cancel').onclick = endTr;
+    let heard = ''; // lời chép từ ghi âm / YouTube đang chờ tách từ
     $('tr-ok').onclick = async () => {
       const lines = segs.filter((s) => s.on && s.zh.trim()).map((s) => s.zh.replace(/\[不清楚?\]|\[không rõ\]/g, '').replace(/\s+/g, ' ').trim() + (s.vi ? `（gợi ý nghĩa: ${s.vi}）` : '') + '\n');
       if (!lines.length) return say('Hãy chọn ít nhất một câu.');
-      $('text').value = [$('text').value.trim(), lines.join('')].filter(Boolean).join('\n');
       endTr();
+      heard = lines.join('');
+      try { await extractVocab(); } finally { heard = ''; }
+      // Lỗi thì quay lại bản chép để bấm lại, không phải nghe lại file
+      if ($('review').hidden) { $('make').hidden = true; $('tr').hidden = false; showToast($('msg').textContent); return; }
       if (yt) { $('yt-url').value = ''; $('yt-range').hidden = true; } else setAudio(null);
-      await extractVocab();
     };
     const ytId = (u) => (u.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/))([\w-]{11})/) || [])[1];
     // "1:30" hoặc "90" thành số giây; sai định dạng thì NaN
@@ -2700,9 +2703,9 @@ let run = 0, lock = null;
 function stopHands() {
   if (handsBtn.dataset.on !== '1') return;
   run++; handsBtn.dataset.on = ''; handsBtn.textContent = '▶ Nghe rảnh tay';
-  speechSynthesis.cancel(); lock?.release().catch(() => {}); lock = null;
+  stopAudio(); speechSynthesis.cancel(); lock?.release().catch(() => {}); lock = null;
 }
-const speakWait = (text, lang) => new Promise((ok) => {
+let speakWait = (text, lang) => new Promise((ok) => {
   const u = new SpeechSynthesisUtterance(text);
   u.lang = lang; u.rate = 0.88;
   const v = speechSynthesis.getVoices().find((x) => x.lang.replace('_', '-').toLowerCase() === lang.toLowerCase());
@@ -2844,6 +2847,7 @@ tools.children[2].onclick = () => { textEl.value = ''; draft(); };
 
 // Mỗi nguồn chỉ dùng dữ liệu của chính nó
 sources = ((base) => async () => {
+  if (heard) return chunks(heard).map((t) => ({ t }));
   if (step === 'text') return chunks(textEl.value.trim()).map((t) => ({ t }));
   const keep = textEl.value; textEl.value = '';
   const p = base(); textEl.value = keep;
@@ -2932,6 +2936,152 @@ const homePrev = goHome;
 goHome = () => { closeSheet(); homePrev(); };
 $('btn-home').onclick = goHome;
 closeSheet();
+</script>
+<script>
+// ----- Giọng đọc AI (Gemini TTS), lưu trong máy; lỗi thì dùng giọng của máy -----
+const player2 = new Audio();
+const pref = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+let playToken = 0, coolUntil = 0, endPlay = null, warned = false;
+const inflight = new Map(), memory = new Map();
+
+const dbReady = new Promise((ok) => {
+  try {
+    const q = indexedDB.open('tts', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('a');
+    q.onsuccess = () => ok(q.result);
+    q.onerror = () => ok(null);
+  } catch (e) { ok(null); }
+});
+const idb = async (mode, fn) => {
+  const db = await dbReady;
+  if (!db) return null;
+  return new Promise((ok) => {
+    try { const q = fn(db.transaction('a', mode).objectStore('a')); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); }
+    catch (e) { ok(null); }
+  });
+};
+
+const STYLE = { 'zh-TW': 'Taiwanese Mandarin, slow and clear, like a language teacher', 'zh-CN': 'Standard Mandarin, slow and clear, like a language teacher', 'en-US': 'clear American English, a little slow', 'vi-VN': 'natural, clear Vietnamese' };
+const keyOf = (text, lang) => [pref('voice', 'Erinome'), lang, text].join('|');
+
+async function requestAudio(text, lang) {
+  let last;
+  for (const model of ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']) {
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 25000);
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST', signal: stop.signal,
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': $('key').value.trim() },
+        body: JSON.stringify({ model, input: [{ type: 'user_input', content: [{ type: 'text', text, annotations: [{ type: 'speech_metadata', style: STYLE[lang] }] }] }], response_format: { type: 'audio' }, generation_config: { speech_config: [{ voice: pref('voice', 'Erinome') }] } }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw Object.assign(new Error(data.error?.message || res.status), { status: res.status });
+      const part = (data.steps || []).flatMap((x) => x.content || []).filter((x) => x.type === 'audio').pop() || data.output_audio;
+      if (!part?.data) throw new Error('Không nhận được âm thanh.');
+      const raw = atob(part.data), bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return new Blob([bytes], { type: part.mime_type || 'audio/wav' });
+    } catch (e) {
+      last = e;
+      if (![404, 429, 500, 503].includes(e.status)) break;
+    } finally { clearTimeout(timer); }
+  }
+  throw last;
+}
+async function getAudio(text, lang) {
+  const k = keyOf(text, lang);
+  const have = memory.get(k) || (await idb('readonly', (st) => st.get(k)));
+  if (have) return have;
+  if (inClaude || !$('key').value.trim() || !navigator.onLine || Date.now() < coolUntil) return null;
+  if (!inflight.has(k)) {
+    inflight.set(k, requestAudio(text, lang).then((blob) => { memory.set(k, blob); idb('readwrite', (st) => st.put(blob, k)); return blob; }).finally(() => inflight.delete(k)));
+  }
+  return inflight.get(k);
+}
+function stopAudio() { playToken++; player2.pause(); endPlay?.(); endPlay = null; }
+
+// Phát bằng giọng AI. Trả về false nếu cần dùng giọng của máy.
+async function playAI(text, lang, me) {
+  if (pref('aivoice', '1') !== '1') return false;
+  try {
+    const blob = await getAudio(text, lang);
+    if (!blob) return false;
+    if (me !== playToken) return true;
+    URL.revokeObjectURL(player2.src);
+    player2.src = URL.createObjectURL(blob);
+    player2.playbackRate = Number(pref('speed', '1'));
+    await player2.play();
+    await new Promise((ok) => { endPlay = ok; player2.onended = player2.onerror = ok; });
+    return true;
+  } catch (e) {
+    if (e.status === 429) coolUntil = Date.now() + 60000;
+    if (!warned) { warned = true; showToast(e.status === 429 ? 'Hết lượt giọng AI, tạm dùng giọng của máy.' : 'Chưa dùng được giọng AI, tạm dùng giọng của máy.'); }
+    return me !== playToken;
+  }
+}
+const deviceSpeak = speakText;
+speakText = async (text, btn) => {
+  stopAudio(); speechSynthesis?.cancel();
+  const me = playToken;
+  btn?.classList.add('speaking');
+  const done = await playAI(text, LANGS[curLang].voice, me);
+  btn?.classList.remove('speaking');
+  if (!done && me === playToken) deviceSpeak(text, btn);
+};
+const deviceWait = speakWait;
+speakWait = async (text, lang) => {
+  stopAudio();
+  const me = playToken;
+  if (!(await playAI(text, lang, me)) && me === playToken) await deviceWait(text, lang);
+};
+// Điện thoại chỉ cho phát âm thanh sau một lần chạm
+addEventListener('pointerdown', () => {
+  if (!player2.paused) return;
+  player2.src = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==';
+  player2.play().catch(() => {});
+}, { once: true });
+
+// Cài đặt giọng đọc
+const box = el('<div class="rounded-2xl border border-slate-200 p-3 space-y-2 text-sm"><b>Giọng đọc</b><label class="flex gap-2 items-center"><input type="checkbox"> Dùng giọng AI (Gemini)</label><label class="block">Giọng<select class="box"><option value="Erinome">Erinome (rõ ràng)</option><option value="Iapetus">Iapetus (rõ ràng)</option><option value="Sulafat">Sulafat (ấm)</option><option value="Kore">Kore (chắc)</option><option value="Puck">Puck (vui)</option></select></label><label class="block">Tốc độ<select class="box"><option value="0.8">Chậm</option><option value="1">Vừa</option><option value="1.2">Nhanh</option></select></label><button type="button" class="box text-center">Nghe thử</button><button type="button" class="box text-center">Xóa âm thanh đã lưu</button></div>');
+const useAI = box.querySelector('input'), [voiceSel, speedSel] = box.querySelectorAll('select'), [tryBtn, wipeBtn] = box.querySelectorAll('button');
+useAI.checked = pref('aivoice', '1') === '1'; voiceSel.value = pref('voice', 'Erinome'); speedSel.value = pref('speed', '1');
+useAI.onchange = () => { stopAudio(); setPref('aivoice', useAI.checked ? '1' : '0'); };
+voiceSel.onchange = () => setPref('voice', voiceSel.value);
+speedSel.onchange = () => setPref('speed', speedSel.value);
+tryBtn.onclick = () => { warned = false; coolUntil = 0; curLang = makeLang; speakText({ tw: '你好，我們一起學中文。', cn: '你好，我们一起学中文。', en: 'Hello, let us learn English.' }[makeLang], tryBtn); };
+wipeBtn.onclick = async () => { memory.clear(); await idb('readwrite', (st) => st.clear()); showToast('Đã xóa âm thanh đã lưu.'); };
+settings.prepend(box);
+box.hidden = inClaude;
+
+// Tải trước giọng đọc cho bộ đang học
+const loadBtn = el('<button type="button" class="box text-center text-sm">⬇ Tải giọng đọc cho bộ này</button>');
+bar.append(loadBtn);
+loadBtn.hidden = inClaude;
+let loading = false;
+loadBtn.onclick = async () => {
+  if (loading) { loading = false; return; }
+  if (pref('aivoice', '1') !== '1' || !$('key').value.trim()) return showToast('Hãy bật giọng AI và nhập key trong Cài đặt.');
+  const voice = LANGS[curLang].voice, list = [];
+  for (const c of ALL_CARDS) {
+    const ex = study[sidOf(c)]?.ex;
+    list.push([c.hanzi, voice], [c.meaning, 'vi-VN']);
+    if (ex) list.push([ex.h, voice], [ex.v, 'vi-VN']);
+  }
+  loading = true;
+  let i = 0, waits = 0, why = '';
+  while (loading && i < list.length) {
+    loadBtn.textContent = `Đang tải ${i}/${list.length} (bấm để dừng)`;
+    try { coolUntil = 0; if (!(await getAudio(...list[i]))) { why = 'Mất mạng.'; break; } i++; waits = 0; }
+    catch (e) {
+      if (e.status !== 429 || ++waits > 2) { why = e.status === 429 ? 'Hết lượt, hãy tải tiếp sau.' : 'Lỗi: ' + e.message; break; }
+      await new Promise((r) => setTimeout(r, 30000));
+    }
+  }
+  loading = false;
+  loadBtn.textContent = '⬇ Tải giọng đọc cho bộ này';
+  showToast(i === list.length ? 'Đã tải xong giọng đọc.' : `Đã tải ${i}/${list.length}. ${why}`);
+};
 </script>
 </body>
 </html>
