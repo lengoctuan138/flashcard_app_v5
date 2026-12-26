@@ -1841,7 +1841,7 @@ body.review #tab-flashcard,body.review #tab-quiz,body.review #btn-edit,body.revi
     async function exportDecks(list, name) {
       const builtin = list === saved && Object.keys(fixes).length ? fixes : undefined;
       if (!list.length && !builtin) return say('Chưa có bộ thẻ nào để xuất.');
-      const file = new File([JSON.stringify({ app: 'flashcard-tc', decks: list, builtin, study: pickStudy(list) })], name.replace(/[\\/:*?"<>|]/g, '-') + '.json', { type: 'application/json' });
+      const file = new File([JSON.stringify({ app: 'flashcard-tc', decks: list, builtin, study: pickStudy(list), order: list === saved ? order : undefined })], name.replace(/[\\/:*?"<>|]/g, '-') + '.json', { type: 'application/json' });
       const sign = list === saved ? bkSign() : null;
       if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
         try { await navigator.share({ files: [file] }); if (sign) bkDone(sign); return; }
@@ -1869,6 +1869,7 @@ body.review #tab-flashcard,body.review #tab-quiz,body.review #btn-edit,body.revi
           else if (deckIn.u > saved[i].u) { deckIn.n = unique(deckIn.n, saved[i]); saved[i] = deckIn; up++; }
           else skip++;
         }
+        if (!order.length && Array.isArray(data.order)) setOrder(data.order.map(String));
         store(); listDecks();
         const n = mergeFixes(data.builtin); mergeStudy(data.study); listDecks();
         say(`Đã nhập: ${add} bộ mới, ${up} bộ cập nhật, ${skip} bộ bỏ qua${n ? `, ${n} chỗ sửa ở bộ có sẵn` : ''}.`);
@@ -1891,12 +1892,25 @@ body.review #tab-flashcard,body.review #tab-quiz,body.review #btn-edit,body.revi
       bkStatus();
     }
 
+    // Thứ tự bộ thẻ do người dùng xếp. Chưa xếp: bộ có sẵn trước, rồi bộ mới nhất; bộ mới tạo sau khi xếp nằm trên cùng
+    let order = [];
+    try { order = JSON.parse(localStorage.getItem('order')) || []; } catch (e) {}
+    const keyId = (d) => (d === orig ? 'orig' : d.id);
+    const rank = (d) => { const i = order.indexOf(keyId(d)); return i >= 0 ? i : d === orig ? -2 : -1; };
+    const setOrder = (ids) => { order = ids; try { localStorage.setItem('order', JSON.stringify(order)); } catch (e) { say('Máy không lưu được thứ tự.'); } };
+    function moveDeck(shown, from, to) {
+      const ids = shown.map(keyId);
+      ids.splice(to, 0, ...ids.splice(from, 1));
+      setOrder([...ids, ...order.filter((id) => !ids.includes(id))]);
+      listDecks();
+    }
+
     function listDecks() {
       bkStatus();
       $('decks').innerHTML = '';
-      const shown = [orig, ...saved].filter((d) => (LANGS[d.l] ? d.l : 'tw') === makeLang);
+      const shown = [orig, ...saved].filter((d) => (LANGS[d.l] ? d.l : 'tw') === makeLang).sort((a, b) => rank(a) - rank(b));
       if (!shown.length) $('decks').textContent = 'Chưa có bộ thẻ nào cho ngôn ngữ này.';
-      shown.forEach((d) => {
+      shown.forEach((d, i) => {
         const row = document.createElement('div');
         row.className = 'border border-slate-200 rounded-2xl bg-white p-2';
         const open = document.createElement('button');
@@ -1927,6 +1941,22 @@ body.review #tab-flashcard,body.review #tab-quiz,body.review #btn-edit,body.revi
             saved.splice(saved.indexOf(d), 1); store(); listDecks();
           });
           row.append(bar);
+        }
+        if (shown.length > 1) {
+          const move = document.createElement('div');
+          move.className = 'flex justify-end gap-2 px-2 pt-1 text-sm text-teal-700';
+          const arrow = (t, label, to) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.textContent = t; b.title = label; b.setAttribute('aria-label', `${label}: ${d.n}`);
+            b.className = 'min-w-[2.75rem] px-3 py-1.5 rounded-xl border border-slate-200 cursor-pointer disabled:opacity-30 disabled:cursor-default';
+            b.disabled = to < 0 || to >= shown.length || to === i;
+            b.onclick = () => moveDeck(shown, i, to);
+            move.append(b);
+          };
+          arrow('⤒ Lên đầu', 'Đưa lên đầu', 0);
+          arrow('▲', 'Lên một bậc', i - 1);
+          arrow('▼', 'Xuống một bậc', i + 1);
+          row.append(move);
         }
         $('decks').append(row);
       });
