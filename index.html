@@ -73,7 +73,7 @@
       border: 2px solid #0d9488;
       animation: pulse-ring 1s infinite;
     }
-    body.home #flashcard-view,body.home #quiz-view,body.home #flashcard-header-controls,body.home #card-counter,body.home #btn-open-list,body.home #btn-home,body.home #tab-flashcard,body.home #tab-quiz{display:none!important}
+    body.home #flashcard-view,body.home #quiz-view,body.home #flashcard-header-controls,body.home #card-counter,body.home #btn-open-list,body.home #btn-home,body.home #btn-set,body.home #tab-flashcard,body.home #tab-quiz{display:none!important}
     body:not(.home) #home-view{display:none}
     .box{display:block;width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:14px;background:#fff;cursor:pointer}
     body.home header>.inline-flex{display:none!important}
@@ -115,6 +115,7 @@ body.review #tab-flashcard,body.review #tab-quiz,body.review #btn-edit,body.revi
           1 / 175
         </span>
         <button id="btn-home" type="button" class="text-sm px-3 py-1.5 rounded-full bg-white border border-slate-200 cursor-pointer">Bộ thẻ khác</button>
+        <button id="btn-set" type="button" class="text-sm px-3 py-1.5 rounded-full bg-white border border-slate-200 cursor-pointer">⚙️ Cài đặt</button>
         <button
           id="btn-open-list"
           type="button"
@@ -3112,6 +3113,30 @@ loadBtn.onclick = async () => {
   loadBtn.textContent = '⬇ Tải giọng đọc cho bộ này';
   showToast(i === list.length ? 'Đã tải xong giọng đọc.' : `Đã tải ${i}/${list.length}. ${why}`);
 };
+</script>
+<script>
+// ----- Mở Cài đặt ngay trong bộ thẻ, rồi quay lại đúng chỗ đang học -----
+(() => {
+  const back = el('<button type="button" class="box font-semibold" hidden>← Quay lại bộ đang học</button>');
+  settings.prepend(back);
+  $('btn-set').onclick = () => {
+    stopHands();
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    document.body.classList.add('home');
+    showTab('set'); listDecks(); back.hidden = false; scrollTo(0, 0);
+  };
+  back.onclick = () => {
+    // Bộ đang mở vừa bị file nhập vào thay bằng bản mới hơn thì mở lại bản mới
+    if (curDeck !== orig && !curDeck.review && !saved.includes(curDeck)) {
+      const d = saved.find((x) => x.id === curDeck.id);
+      if (d) openDeck(d);
+    }
+    back.hidden = true;
+    document.body.classList.remove('home');
+  };
+  // Đã sang tab khác thì không còn đường quay lại cũ
+  tabs.addEventListener('click', () => (back.hidden = true));
+})();
 </script>
 </body>
 </html>
